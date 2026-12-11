@@ -1,0 +1,43 @@
+server:
+  port: ${PORT:8080}
+  shutdown: graceful
+
+spring:
+  application:
+    name: vehicle-core-service
+  datasource:
+    url: ${DATABASE_URL:jdbc:postgresql://localhost:5432/core_db}
+    username: ${DATABASE_USERNAME:core}
+    password: ${DATABASE_PASSWORD:core}
+  jpa:
+    open-in-view: false
+    hibernate:
+      ddl-auto: validate
+  flyway:
+    enabled: true
+  jackson:
+    default-property-inclusion: non_null
+
+app:
+  sales-service:
+    # URL do serviço de venda de veículos (comunicação via HTTP)
+    url: ${SALES_SERVICE_URL:http://localhost:8081}
+    internal-token: ${INTERNAL_API_TOKEN:}
+    timeout: ${SALES_SERVICE_TIMEOUT:5s}
+  # Segredo opcional exigido no header X-Webhook-Secret do webhook de pagamento
+  webhook-secret: ${WEBHOOK_SECRET:}
+
+management:
+  endpoints:
+    web:
+      exposure:
+        include: health,info
+  endpoint:
+    health:
+      probes:
+        enabled: true
+      show-details: always
+
+springdoc:
+  swagger-ui:
+    path: /swagger-ui.html

@@ -1,0 +1,75 @@
+# Banco de dados do serviço principal — DIFERENTE do banco usado pelo serviço de venda de veículos.
+apiVersion: v1
+kind: Secret
+metadata:
+  name: core-db-credentials
+  namespace: vehicle-platform
+type: Opaque
+stringData:
+  POSTGRES_DB: core_db
+  POSTGRES_USER: core
+  POSTGRES_PASSWORD: core-password-change-me
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: core-db
+  namespace: vehicle-platform
+  labels:
+    app: core-db
+spec:
+  selector:
+    app: core-db
+  ports:
+    - port: 5432
+      targetPort: 5432
+---
+apiVersion: apps/v1
+kind: StatefulSet
+metadata:
+  name: core-db
+  namespace: vehicle-platform
+spec:
+  serviceName: core-db
+  replicas: 1
+  selector:
+    matchLabels:
+      app: core-db
+  template:
+    metadata:
+      labels:
+        app: core-db
+    spec:
+      containers:
+        - name: postgres
+          image: postgres:16-alpine
+          ports:
+            - containerPort: 5432
+          envFrom:
+            - secretRef:
+                name: core-db-credentials
+          env:
+            - name: PGDATA
+              value: /var/lib/postgresql/data/pgdata
+          readinessProbe:
+            exec:
+              command: ["sh", "-c", "pg_isready -U $POSTGRES_USER -d $POSTGRES_DB"]
+            initialDelaySeconds: 5
+            periodSeconds: 5
+          resources:
+            requests:
+              cpu: 100m
+              memory: 256Mi
+            limits:
+              memory: 512Mi
+          volumeMounts:
+            - name: data
+              mountPath: /var/lib/postgresql/data
+  volumeClaimTemplates:
+    - metadata:
+        name: data
+      spec:
+        accessModes: ["ReadWriteOnce"]
+        resources:
+          requests:
+            storage: 1Gi

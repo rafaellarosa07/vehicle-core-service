@@ -1,0 +1,45 @@
+name: CI
+
+# Executa em todo Pull Request para a main (e é reutilizado pelo pipeline de CD).
+on:
+  pull_request:
+    branches: [main]
+  workflow_call:
+
+permissions:
+  contents: read
+
+jobs:
+  build-test:
+    name: Build, testes e cobertura (>= 80%)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '21'
+          cache: maven
+
+      - name: Testes + verificação de cobertura (JaCoCo)
+        run: ./mvnw -B verify
+
+      - name: Resumo da cobertura
+        if: always()
+        run: |
+          if [ -f target/site/jacoco/jacoco.csv ]; then
+            awk -F, 'NR>1{im+=$4;ic+=$5;bm+=$6;bc+=$7;lm+=$8;lc+=$9}
+              END{printf "### Cobertura de testes\n\n| Métrica | Cobertura |\n|---|---|\n| Instruções | %.1f%% |\n| Branches | %.1f%% |\n| Linhas | %.1f%% |\n",
+              100*ic/(im+ic), 100*bc/(bm+bc), 100*lc/(lm+lc)}' target/site/jacoco/jacoco.csv >> "$GITHUB_STEP_SUMMARY"
+          fi
+
+      - name: Publica relatório de cobertura
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: jacoco-report
+          path: target/site/jacoco/
+
+      - name: Valida build da imagem Docker
+        run: docker build -t vehicle-core-service:ci .
