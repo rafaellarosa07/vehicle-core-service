@@ -1,0 +1,134 @@
+name: CD
+
+# Deploy automatizado disparado pelo merge de Pull Request na branch principal.
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+concurrency:
+  group: cd-main
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+  packages: write
+
+env:
+  IMAGE: ghcr.io/${{ github.repository_owner }}/vehicle-core-service
+  SALES_IMAGE: ghcr.io/${{ github.repository_owner }}/vehicle-sales-service
+  SALES_REPOSITORY: ${{ github.repository_owner }}/vehicle-sales-service
+
+jobs:
+  ci:
+    name: CI (testes + cobertura)
+    uses: ./.github/workflows/ci.yml
+
+  publish:
+    name: Publica imagem no GHCR
+    needs: ci
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+      - uses: docker/build-push-action@v6
+        with:
+          context: .
+          push: true
+          tags: |
+            ${{ env.IMAGE }}:${{ github.sha }}
+            ${{ env.IMAGE }}:latest
+
+  deploy:
+    name: Deploy da plataforma no Kubernetes (kind) + teste ponta-a-ponta
+    needs: publish
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Checkout do serviço de vendas (repositório separado)
+        uses: actions/checkout@v4
+        with:
+          repository: ${{ env.SALES_REPOSITORY }}
+          path: sales
+
+      - name: Cria cluster Kubernetes (kind)
+        uses: helm/kind-action@v1
+        with:
+          cluster_name: vehicle-platform
+
+      - uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Prepara imagens no cluster
+        run: |
+          docker pull "$IMAGE:${{ github.sha }}"
+          # Usa a imagem publicada do serviço de vendas; se não estiver acessível, constrói a partir do repositório
+          docker pull "$SALES_IMAGE:latest" || docker build -t "$SALES_IMAGE:latest" sales
+          kind load docker-image "$IMAGE:${{ github.sha }}" --name vehicle-platform
+          kind load docker-image "$SALES_IMAGE:latest" --name vehicle-platform
+
+      - name: Deploy do serviço de vendas (banco isolado)
+        run: |
+          kubectl apply -f k8s/namespace.yaml
+          kubectl apply -f sales/k8s/
+          kubectl -n vehicle-platform set image deployment/vehicle-sales-service \
+            vehicle-sales-service="$SALES_IMAGE:latest"
+
+      - name: Deploy do serviço principal (deployments e services deste repositório)
+        run: |
+          kubectl apply -f k8s/
+          kubectl -n vehicle-platform set image deployment/vehicle-core-service \
+            vehicle-core-service="$IMAGE:${{ github.sha }}"
+
+      - name: Aguarda rollout
+        run: |
+          kubectl -n vehicle-platform rollout status statefulset/sales-db --timeout=180s
+          kubectl -n vehicle-platform rollout status statefulset/core-db --timeout=180s
+          kubectl -n vehicle-platform rollout status deployment/vehicle-sales-service --timeout=300s
+          kubectl -n vehicle-platform rollout status deployment/vehicle-core-service --timeout=300s
+          kubectl -n vehicle-platform get deploy,sts,svc,hpa,pods -o wide
+
+      - name: Teste ponta-a-ponta (cadastro -> compra -> webhook -> vendidos)
+        run: |
+          kubectl -n vehicle-platform port-forward svc/vehicle-core-service 8080:8080 &
+          kubectl -n vehicle-platform port-forward svc/vehicle-sales-service 8081:8081 &
+          sleep 5
+          CORE_URL=http://localhost:8080 SALES_URL=http://localhost:8081 \
+            WEBHOOK_SECRET=webhook-secret-change-me bash scripts/e2e-test.sh
+
+      - name: Logs em caso de falha
+        if: failure()
+        run: |
+          kubectl -n vehicle-platform get pods -o wide
+          kubectl -n vehicle-platform describe pods
+          kubectl -n vehicle-platform logs deployment/vehicle-core-service --all-containers --tail=200 || true
+          kubectl -n vehicle-platform logs deployment/vehicle-sales-service --all-containers --tail=200 || true
+
+  deploy-cluster:
+    name: Deploy em cluster externo (opcional)
+    needs: publish
+    # Habilite criando a variável DEPLOY_TARGET=cluster e o secret KUBE_CONFIG (kubeconfig em base64).
+    if: ${{ vars.DEPLOY_TARGET == 'cluster' }}
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: azure/setup-kubectl@v4
+      - name: Configura kubeconfig
+        run: |
+          mkdir -p ~/.kube
+          echo "${{ secrets.KUBE_CONFIG }}" | base64 -d > ~/.kube/config
+      - name: Aplica manifests
+        run: |
+          kubectl apply -f k8s/namespace.yaml
+          kubectl apply -f k8s/
+          kubectl -n vehicle-platform set image deployment/vehicle-core-service \
+            vehicle-core-service="$IMAGE:${{ github.sha }}"
+          kubectl -n vehicle-platform rollout status deployment/vehicle-core-service --timeout=300s

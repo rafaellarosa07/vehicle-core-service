@@ -1,0 +1,9 @@
+# Perfil para rodar localmente sem Docker/PostgreSQL (banco H2 em memória no modo PostgreSQL).
+spring:
+  datasource:
+    url: jdbc:h2:mem:core_db;MODE=PostgreSQL;DATABASE_TO_LOWER=TRUE;DEFAULT_NULL_ORDERING=HIGH;DB_CLOSE_DELAY=-1
+    username: sa
+    password:
+  h2:
+    console:
+      enabled: true

@@ -1,0 +1,60 @@
+# Solução completa: serviço principal + serviço de vendas, cada um com o SEU banco PostgreSQL.
+# Pré-requisito: o repositório vehicle-sales-service clonado ao lado deste (../vehicle-sales-service)
+# ou informe o caminho em SALES_SERVICE_PATH.
+services:
+  core-db:
+    image: postgres:16-alpine
+    environment:
+      POSTGRES_DB: core_db
+      POSTGRES_USER: core
+      POSTGRES_PASSWORD: core
+    ports:
+      - "5432:5432"
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U core -d core_db"]
+      interval: 5s
+      retries: 10
+
+  sales-db:
+    image: postgres:16-alpine
+    environment:
+      POSTGRES_DB: sales_db
+      POSTGRES_USER: sales
+      POSTGRES_PASSWORD: sales
+    ports:
+      - "5433:5432"
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U sales -d sales_db"]
+      interval: 5s
+      retries: 10
+
+  vehicle-sales-service:
+    build: ${SALES_SERVICE_PATH:-../vehicle-sales-service}
+    image: vehicle-sales-service:local
+    environment:
+      DATABASE_URL: jdbc:postgresql://sales-db:5432/sales_db
+      DATABASE_USERNAME: sales
+      DATABASE_PASSWORD: sales
+      INTERNAL_API_TOKEN: local-internal-token
+    ports:
+      - "8081:8081"
+    depends_on:
+      sales-db:
+        condition: service_healthy
+
+  vehicle-core-service:
+    build: .
+    image: vehicle-core-service:local
+    environment:
+      DATABASE_URL: jdbc:postgresql://core-db:5432/core_db
+      DATABASE_USERNAME: core
+      DATABASE_PASSWORD: core
+      SALES_SERVICE_URL: http://vehicle-sales-service:8081
+      INTERNAL_API_TOKEN: local-internal-token
+    ports:
+      - "8080:8080"
+    depends_on:
+      core-db:
+        condition: service_healthy
+      vehicle-sales-service:
+        condition: service_started
